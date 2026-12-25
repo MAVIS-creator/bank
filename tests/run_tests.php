@@ -502,8 +502,181 @@ try {
     $audit = httpCall('GET', "{$baseUrl}/admin/audit-logs", $jarAdmin);
     assertTrue(count($audit['json']['data']['items'] ?? []) >= 8, 'Audit log records auth, checkout, inventory, and wallet events');
 
-    // 10. Logout
-    echo "\n10. Logout & Session Destruction...\n";
+    // 10. Phase 4 Extensions — 4-Digit Transaction PIN & P2P Wallet Transfers
+    echo "\n10. 4-Digit Transaction PIN, Lockout/Reset & Atomic P2P Wallet Transfers...\n";
+    // Login as seeded Customer 1 (student@example.test, PIN 1234, Acct 2026000002) and Customer 2 (ada@example.test, PIN 1234, Acct 2026000003)
+    $jarS1 = newCookieJar();
+    $csrfS1 = (string) (httpCall('GET', "{$baseUrl}/auth/session", $jarS1)['json']['data']['csrf_token'] ?? '');
+    $loginS1 = httpCall('POST', "{$baseUrl}/auth/login", $jarS1, [
+        'email' => 'student@example.test',
+        'password' => 'Student1234!',
+    ], ['X-CSRF-Token' => $csrfS1]);
+    assertSame(200, $loginS1['status'], 'Seeded Customer 1 login returns 200');
+    $csrfS1 = (string) ($loginS1['json']['data']['csrf_token'] ?? '');
+
+    $jarS2 = newCookieJar();
+    $csrfS2 = (string) (httpCall('GET', "{$baseUrl}/auth/session", $jarS2)['json']['data']['csrf_token'] ?? '');
+    $loginS2 = httpCall('POST', "{$baseUrl}/auth/login", $jarS2, [
+        'email' => 'ada@example.test',
+        'password' => 'Student1234!',
+    ], ['X-CSRF-Token' => $csrfS2]);
+    assertSame(200, $loginS2['status'], 'Seeded Customer 2 login returns 200');
+    $csrfS2 = (string) ($loginS2['json']['data']['csrf_token'] ?? '');
+
+    $w1 = httpCall('GET', "{$baseUrl}/wallet", $jarS1)['json']['data'];
+    assertSame(true, $w1['has_pin'] ?? null, 'Seeded Customer 1 has 4-digit Transaction PIN configured');
+    assertSame('2026000002', $w1['account_number'] ?? null, 'Customer 1 account number is 2026000002');
+
+    // Checkout PIN enforcement on seeded user with PIN
+    $addPinItem = httpCall('POST', "{$baseUrl}/cart/items", $jarS1, ['product_id' => 4, 'quantity' => 1], ['X-CSRF-Token' => $csrfS1]);
+    $noPinCheckout = httpCall('POST', "{$baseUrl}/checkout", $jarS1, [
+        'cart_revision' => $addPinItem['json']['data']['cart_revision'],
+    ], ['X-CSRF-Token' => $csrfS1, 'Idempotency-Key' => 'nopin_' . bin2hex(random_bytes(5))]);
+    assertSame(422, $noPinCheckout['status'], 'Checkout without PIN rejected with 422 when PIN is set');
+    assertSame('PIN_REQUIRED', $noPinCheckout['json']['error']['code'] ?? null, 'Error code is PIN_REQUIRED');
+
+    $badPinCheckout = httpCall('POST', "{$baseUrl}/checkout", $jarS1, [
+        'cart_revision' => $addPinItem['json']['data']['cart_revision'],
+        'pin' => '9999',
+    ], ['X-CSRF-Token' => $csrfS1, 'Idempotency-Key' => 'badpin_' . bin2hex(random_bytes(5))]);
+    assertSame(403, $badPinCheckout['status'], 'Checkout with wrong PIN rejected with 403');
+    assertSame('INVALID_PIN', $badPinCheckout['json']['error']['code'] ?? null, 'Error code is INVALID_PIN');
+
+    $goodPinCheckout = httpCall('POST', "{$baseUrl}/checkout", $jarS1, [
+        'cart_revision' => $addPinItem['json']['data']['cart_revision'],
+        'pin' => '1234',
+    ], ['X-CSRF-Token' => $csrfS1, 'Idempotency-Key' => 'goodpin_' . bin2hex(random_bytes(5))]);
+    assertSame(201, $goodPinCheckout['status'], 'Checkout with valid 4-digit PIN succeeds (201)');
+    assertSame(4750000, $goodPinCheckout['json']['data']['balance_kobo'] ?? null, 'Customer 1 balance updated to 4750000 kobo');
+
+    // Recipient lookup & self-transfer rejection
+    $lookupOk = httpCall('GET', "{$baseUrl}/wallet/recipient?q=2026000003", $jarS1);
+    assertSame(200, $lookupOk['status'], 'Recipient lookup by account number returns 200');
+    assertSame('Adaeze Nwosu', $lookupOk['json']['data']['name'] ?? null, 'Recipient lookup returns verified customer name');
+
+    $lookupSelf = httpCall('GET', "{$baseUrl}/wallet/recipient?q=2026000002", $jarS1);
+    assertSame(422, $lookupSelf['status'], 'Self recipient lookup rejected with 422');
+
+    // P2P transfer with wrong PIN rejected, valid PIN succeeds + idempotency replay
+    $trfKey = 'trf_key_' . bin2hex(random_bytes(6));
+    $trfBadPin = httpCall('POST', "{$baseUrl}/wallet/transfer", $jarS1, [
+        'recipient' => '2026000003',
+        'amount_kobo' => 500000,
+        'pin' => '0000',
+        'note' => 'Lab book share',
+    ], ['X-CSRF-Token' => $csrfS1, 'Idempotency-Key' => $trfKey]);
+    assertSame(403, $trfBadPin['status'], 'P2P transfer with wrong PIN rejected with 403');
+
+    $trfOk = httpCall('POST', "{$baseUrl}/wallet/transfer", $jarS1, [
+        'recipient' => '2026000003',
+        'amount_kobo' => 500000,
+        'pin' => '1234',
+        'note' => 'Lab book share',
+    ], ['X-CSRF-Token' => $csrfS1, 'Idempotency-Key' => $trfKey]);
+    assertSame(201, $trfOk['status'], 'P2P transfer 500000 kobo (NGN 5,000) succeeds (201)');
+    assertSame(4250000, $trfOk['json']['data']['balance_kobo'] ?? null, 'Sender balance reduced to 4250000 kobo');
+
+    // Replay same transfer key -> no double debit
+    $trfReplay = httpCall('POST', "{$baseUrl}/wallet/transfer", $jarS1, [
+        'recipient' => '2026000003',
+        'amount_kobo' => 500000,
+        'pin' => '1234',
+        'note' => 'Lab book share',
+    ], ['X-CSRF-Token' => $csrfS1, 'Idempotency-Key' => $trfKey]);
+    assertSame(201, $trfReplay['status'], 'P2P transfer idempotency replay returns 201');
+    assertSame($trfOk['json']['data']['reference'] ?? null, $trfReplay['json']['data']['reference'] ?? null, 'Replayed transfer returns identical reference');
+
+    // Same transfer key with DIFFERENT amount -> 409 IDEMPOTENCY_CONFLICT
+    $trfConflict = httpCall('POST', "{$baseUrl}/wallet/transfer", $jarS1, [
+        'recipient' => '2026000003',
+        'amount_kobo' => 600000,
+        'pin' => '1234',
+        'note' => 'Tampered retry',
+    ], ['X-CSRF-Token' => $csrfS1, 'Idempotency-Key' => $trfKey]);
+    assertSame(409, $trfConflict['status'], 'Reusing transfer key with different amount returns 409');
+
+    $w2After = httpCall('GET', "{$baseUrl}/wallet", $jarS2)['json']['data'];
+    assertSame(5500000, $w2After['balance_kobo'] ?? null, 'Recipient balance credited to 5500000 kobo');
+    assertSame(true, $w2After['reconciled'] ?? null, 'Recipient wallet reconciles with ledger');
+
+    // Simultaneous bidirectional P2P transfer (A->B 250000 AND B->A 100000 at the exact same instant -> deadlock-free!)
+    $mhTrf = curl_multi_init();
+    $mkTrf = static function (string $jar, string $csrf, string $to, int $amt, string $key) use ($baseUrl) {
+        $ch = curl_init("{$baseUrl}/wallet/transfer");
+        curl_setopt_array($ch, [
+            CURLOPT_POST => true,
+            CURLOPT_RETURNTRANSFER => true,
+            CURLOPT_COOKIEJAR => $jar,
+            CURLOPT_COOKIEFILE => $jar,
+            CURLOPT_HTTPHEADER => [
+                'Accept: application/json',
+                'Content-Type: application/json',
+                "X-CSRF-Token: {$csrf}",
+                "Idempotency-Key: {$key}",
+            ],
+            CURLOPT_POSTFIELDS => json_encode(['recipient' => $to, 'amount_kobo' => $amt, 'pin' => '1234', 'note' => 'Simultaneous P2P']),
+        ]);
+        return $ch;
+    };
+    $chT1 = $mkTrf($jarS1, $csrfS1, '2026000003', 250000, 'bidir_1_' . bin2hex(random_bytes(5)));
+    $chT2 = $mkTrf($jarS2, $csrfS2, '2026000002', 100000, 'bidir_2_' . bin2hex(random_bytes(5)));
+    curl_multi_add_handle($mhTrf, $chT1);
+    curl_multi_add_handle($mhTrf, $chT2);
+    do {
+        $st = curl_multi_exec($mhTrf, $act);
+        if ($act) {
+            curl_multi_select($mhTrf, 1.0);
+        }
+    } while ($act && $st === CURLM_OK);
+    $bidir1 = (int) curl_getinfo($chT1, CURLINFO_HTTP_CODE);
+    $bidir2 = (int) curl_getinfo($chT2, CURLINFO_HTTP_CODE);
+    curl_multi_remove_handle($mhTrf, $chT1);
+    curl_multi_remove_handle($mhTrf, $chT2);
+    curl_close($chT1);
+    curl_close($chT2);
+    curl_multi_close($mhTrf);
+    assertSame([201, 201], [$bidir1, $bidir2], 'Simultaneous bidirectional A->B and B->A transfers both succeed deadlock-free');
+
+    $w1Final = httpCall('GET', "{$baseUrl}/wallet", $jarS1)['json']['data'];
+    $w2Final = httpCall('GET', "{$baseUrl}/wallet", $jarS2)['json']['data'];
+    assertSame(4100000, $w1Final['balance_kobo'] ?? null, 'Customer 1 net balance = 4250000 - 250000 + 100000 = 4100000 kobo');
+    assertSame(5650000, $w2Final['balance_kobo'] ?? null, 'Customer 2 net balance = 5500000 + 250000 - 100000 = 5650000 kobo');
+    assertSame(true, $w1Final['reconciled'] && $w2Final['reconciled'], 'Both wallets reconcile 100% after bidirectional transfers');
+
+    // PIN Lockout after 5 failures + Password Reset unlock
+    for ($attempt = 1; $attempt <= 4; $attempt++) {
+        $failPin = httpCall('POST', "{$baseUrl}/wallet/transfer", $jarS2, [
+            'recipient' => '2026000002',
+            'amount_kobo' => 10000,
+            'pin' => '7777',
+        ], ['X-CSRF-Token' => $csrfS2, 'Idempotency-Key' => 'lock_' . $attempt . '_' . bin2hex(random_bytes(4))]);
+        assertSame(403, $failPin['status'], "Wrong PIN attempt #{$attempt} returns 403");
+    }
+    $lockPin = httpCall('POST', "{$baseUrl}/wallet/transfer", $jarS2, [
+        'recipient' => '2026000002',
+        'amount_kobo' => 10000,
+        'pin' => '7777',
+    ], ['X-CSRF-Token' => $csrfS2, 'Idempotency-Key' => 'lock_5_' . bin2hex(random_bytes(4))]);
+    assertSame(429, $lockPin['status'], '5th wrong PIN attempt locks PIN with 429 PIN_LOCKED');
+
+    // Unlock by changing PIN using account password
+    $resetPin = httpCall('POST', "{$baseUrl}/wallet/pin", $jarS2, [
+        'password' => 'Student1234!',
+        'pin' => '5678',
+    ], ['X-CSRF-Token' => $csrfS2]);
+    assertSame(200, $resetPin['status'], 'Customer resets locked PIN using account password (200)');
+    assertSame(false, $resetPin['json']['data']['pin_locked'] ?? null, 'PIN lockout cleared after password reset');
+
+    $trfNewPin = httpCall('POST', "{$baseUrl}/wallet/transfer", $jarS2, [
+        'recipient' => '2026000002',
+        'amount_kobo' => 50000,
+        'pin' => '5678',
+        'note' => 'After PIN reset',
+    ], ['X-CSRF-Token' => $csrfS2, 'Idempotency-Key' => 'newpin_' . bin2hex(random_bytes(5))]);
+    assertSame(201, $trfNewPin['status'], 'Transfer with newly reset PIN 5678 succeeds (201)');
+
+    // 11. Logout
+    echo "\n11. Logout & Session Destruction...\n";
     $logout = httpCall('POST', "{$baseUrl}/auth/logout", $jarAdmin, null, ['X-CSRF-Token' => $csrfAdmin]);
     assertSame(204, $logout['status'], 'POST /auth/logout returns 204');
     $afterLogout = httpCall('GET', "{$baseUrl}/auth/me", $jarAdmin);

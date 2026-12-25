@@ -78,8 +78,8 @@ try {
     echo "\nCampusCart database ready!\n";
     echo "Demo accounts:\n";
     echo "  Admin:      admin@campuscart.test / Admin1234!\n";
-    echo "  Customer 1: student@example.test  / Student1234!\n";
-    echo "  Customer 2: ada@example.test      / Student1234!\n";
+    echo "  Customer 1: student@example.test  / Student1234! (Acct: 2026000002, PIN: 1234)\n";
+    echo "  Customer 2: ada@example.test      / Student1234! (Acct: 2026000003, PIN: 1234)\n";
 } catch (Throwable $e) {
     fwrite(STDERR, "Installation failed: " . $e->getMessage() . "\n");
     exit(1);

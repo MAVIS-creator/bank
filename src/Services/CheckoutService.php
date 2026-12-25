@@ -11,20 +11,23 @@ use PDO;
 
 final class CheckoutService
 {
-    public function __construct(private readonly PDO $pdo)
-    {
+    public function __construct(
+        private readonly PDO $pdo,
+        private readonly WalletService $walletService
+    ) {
     }
 
     /**
      * Executes atomic checkout inside a single InnoDB transaction:
-     * 1. Lock customer wallet (FOR UPDATE) -> serializes same-user concurrent requests.
-     * 2. Check checkout_requests idempotency record for (user_id, idempotency_key).
-     * 3. Validate cart revision and non-empty cart.
-     * 4. Lock cart product rows in strictly ascending ID order (prevents deadlocks across users).
-     * 5. Verify active products, sufficient stock, authoritative DB prices, and wallet balance.
-     * 6. Perform conditional stock decrements and conditional wallet debit.
-     * 7. Insert order, order_items, wallet_transactions ledger debit, checkout_requests, and audit_log.
-     * 8. Commit atomically (or roll back everything on any failure).
+     * 1. Fast-path idempotency replay check + verify 4-digit Transaction PIN (when configured on wallet).
+     * 2. Lock customer wallet (FOR UPDATE) -> serializes same-user concurrent requests.
+     * 3. Check checkout_requests idempotency record for (user_id, idempotency_key).
+     * 4. Validate cart revision and non-empty cart.
+     * 5. Lock cart product rows in strictly ascending ID order (prevents deadlocks across users).
+     * 6. Verify active products, sufficient stock, authoritative DB prices, and wallet balance.
+     * 7. Perform conditional stock decrements and conditional wallet debit.
+     * 8. Insert order, order_items, wallet_transactions ledger debit, checkout_requests, and audit_log.
+     * 9. Commit atomically (or roll back everything on any failure).
      *
      * @param array<int, int> $sessionCart Map of product_id => quantity
      * @return array{replayed: bool, http_status: int, raw_json: string, clear_cart: bool}
@@ -35,7 +38,8 @@ final class CheckoutService
         ?int $expectedCartRevision,
         array $sessionCart,
         int $actualCartRevision,
-        string $ip
+        string $ip,
+        ?string $pin = null
     ): array {
         $idempotencyKey = trim($idempotencyKey);
         if (strlen($idempotencyKey) < 8 || strlen($idempotencyKey) > 100 || !preg_match('/^[A-Za-z0-9._:-]+$/', $idempotencyKey)) {
@@ -55,6 +59,36 @@ final class CheckoutService
             }
         }
         $requestHash = hash('sha256', (string) json_encode($canonicalItems));
+
+        // Fast-path idempotency check so network retries of already-completed checkouts replay cleanly
+        $preIdem = $this->pdo->prepare(
+            'SELECT request_hash, http_status, response_json
+             FROM checkout_requests
+             WHERE user_id = ? AND idempotency_key = ?
+             LIMIT 1'
+        );
+        $preIdem->execute([$userId, $idempotencyKey]);
+        $existingPre = $preIdem->fetch();
+        if ($existingPre) {
+            if ($canonicalItems !== [] && !hash_equals((string) $existingPre['request_hash'], $requestHash)) {
+                throw new ApiException(
+                    409,
+                    'IDEMPOTENCY_CONFLICT',
+                    'This Idempotency-Key was already used for a different checkout cart.'
+                );
+            }
+            if ($existingPre['response_json'] !== null && $existingPre['http_status'] !== null) {
+                return [
+                    'replayed' => true,
+                    'http_status' => (int) $existingPre['http_status'],
+                    'raw_json' => (string) $existingPre['response_json'],
+                    'clear_cart' => false,
+                ];
+            }
+        }
+
+        // Verify 4-digit Transaction PIN outside transaction (when wallet has a PIN configured)
+        $this->walletService->verifyPinForUser($userId, $pin, false, $ip);
 
         return Database::transaction($this->pdo, function (PDO $pdo) use (
             $userId,

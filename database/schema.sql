@@ -16,6 +16,7 @@ SET FOREIGN_KEY_CHECKS = 0;
 DROP TABLE IF EXISTS `audit_logs`;
 DROP TABLE IF EXISTS `login_attempts`;
 DROP TABLE IF EXISTS `checkout_requests`;
+DROP TABLE IF EXISTS `wallet_transfers`;
 DROP TABLE IF EXISTS `wallet_transactions`;
 DROP TABLE IF EXISTS `order_items`;
 DROP TABLE IF EXISTS `orders`;
@@ -73,12 +74,15 @@ CREATE TABLE `products` (
     CONSTRAINT `chk_products_price_positive` CHECK (`price_kobo` > 0)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
--- 4. Simulated Customer Wallets
+-- 4. Simulated Customer Wallets (Includes hashed 4-digit Transaction PIN & lockout tracking)
 CREATE TABLE `wallets` (
     `id` BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
     `user_id` BIGINT UNSIGNED NOT NULL,
     `account_number` VARCHAR(20) NOT NULL,
     `balance_kobo` BIGINT UNSIGNED NOT NULL DEFAULT 0,
+    `pin_hash` VARCHAR(255) NULL DEFAULT NULL,
+    `pin_failed_attempts` TINYINT UNSIGNED NOT NULL DEFAULT 0,
+    `pin_locked_until` DATETIME(3) NULL DEFAULT NULL,
     `currency` CHAR(3) NOT NULL DEFAULT 'NGN',
     `created_at` DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
     `updated_at` DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3) ON UPDATE CURRENT_TIMESTAMP(3),
@@ -124,7 +128,7 @@ CREATE TABLE `order_items` (
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
 -- 7. Wallet Ledger Transactions (Immutable Credit / Debit History)
--- UNIQUE on order_id prevents duplicate debits for the same order while allowing NULL for non-order credits.
+-- UNIQUE on order_id prevents duplicate debits for the same order while allowing NULL for non-order entries.
 CREATE TABLE `wallet_transactions` (
     `id` BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
     `wallet_id` BIGINT UNSIGNED NOT NULL,
@@ -132,7 +136,7 @@ CREATE TABLE `wallet_transactions` (
     `order_id` BIGINT UNSIGNED NULL DEFAULT NULL,
     `reference` VARCHAR(48) NOT NULL,
     `type` ENUM('credit', 'debit') NOT NULL,
-    `category` ENUM('initial_credit', 'order_payment', 'top_up', 'refund', 'admin_adjustment') NOT NULL,
+    `category` ENUM('initial_credit', 'order_payment', 'top_up', 'refund', 'admin_adjustment', 'transfer_out', 'transfer_in') NOT NULL,
     `amount_kobo` BIGINT UNSIGNED NOT NULL,
     `balance_after_kobo` BIGINT UNSIGNED NOT NULL,
     `description` VARCHAR(255) NOT NULL,
@@ -146,6 +150,32 @@ CREATE TABLE `wallet_transactions` (
     CONSTRAINT `fk_wallet_tx_user` FOREIGN KEY (`user_id`) REFERENCES `users` (`id`) ON DELETE RESTRICT ON UPDATE CASCADE,
     CONSTRAINT `fk_wallet_tx_order` FOREIGN KEY (`order_id`) REFERENCES `orders` (`id`) ON DELETE RESTRICT ON UPDATE CASCADE,
     CONSTRAINT `chk_wallet_tx_amount_positive` CHECK (`amount_kobo` > 0)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+-- 7b. User-to-User (P2P) Simulated Wallet Transfers (Atomic & Idempotent)
+CREATE TABLE `wallet_transfers` (
+    `id` BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
+    `reference` VARCHAR(48) NOT NULL,
+    `sender_user_id` BIGINT UNSIGNED NOT NULL,
+    `sender_wallet_id` BIGINT UNSIGNED NOT NULL,
+    `recipient_user_id` BIGINT UNSIGNED NOT NULL,
+    `recipient_wallet_id` BIGINT UNSIGNED NOT NULL,
+    `amount_kobo` BIGINT UNSIGNED NOT NULL,
+    `note` VARCHAR(160) NULL DEFAULT NULL,
+    `idempotency_key` VARCHAR(100) NOT NULL,
+    `request_hash` CHAR(64) NOT NULL,
+    `response_json` LONGTEXT NOT NULL,
+    `created_at` DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
+    PRIMARY KEY (`id`),
+    UNIQUE KEY `uq_wallet_transfers_ref` (`reference`),
+    UNIQUE KEY `uq_wallet_transfers_sender_key` (`sender_user_id`, `idempotency_key`),
+    KEY `idx_wallet_transfers_sender` (`sender_user_id`, `created_at`),
+    KEY `idx_wallet_transfers_recipient` (`recipient_user_id`, `created_at`),
+    CONSTRAINT `fk_transfer_sender_user` FOREIGN KEY (`sender_user_id`) REFERENCES `users` (`id`) ON DELETE RESTRICT ON UPDATE CASCADE,
+    CONSTRAINT `fk_transfer_sender_wallet` FOREIGN KEY (`sender_wallet_id`) REFERENCES `wallets` (`id`) ON DELETE RESTRICT ON UPDATE CASCADE,
+    CONSTRAINT `fk_transfer_recipient_user` FOREIGN KEY (`recipient_user_id`) REFERENCES `users` (`id`) ON DELETE RESTRICT ON UPDATE CASCADE,
+    CONSTRAINT `fk_transfer_recipient_wallet` FOREIGN KEY (`recipient_wallet_id`) REFERENCES `wallets` (`id`) ON DELETE RESTRICT ON UPDATE CASCADE,
+    CONSTRAINT `chk_transfer_amount_positive` CHECK (`amount_kobo` > 0)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
 -- 8. Checkout Idempotency Requests (Duplicate Payment Prevention)

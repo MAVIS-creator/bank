@@ -1,8 +1,8 @@
 -- CampusCart — Sample Seed Data (Classroom Demo Accounts & Products)
 -- IMPORTANT: All accounts below are strictly non-real classroom test credentials.
 --   Admin:      admin@campuscart.test  / Admin1234!
---   Customer 1: student@example.test   / Student1234!  (Initial wallet: NGN 50,000.00)
---   Customer 2: ada@example.test       / Student1234!  (Initial wallet: NGN 50,000.00)
+--   Customer 1: student@example.test   / Student1234!  (Account: 2026000002, PIN: 1234, Initial wallet: NGN 50,000.00)
+--   Customer 2: ada@example.test       / Student1234!  (Account: 2026000003, PIN: 1234, Initial wallet: NGN 50,000.00)
 
 USE `campuscart`;
 SET NAMES utf8mb4;
@@ -29,10 +29,10 @@ INSERT INTO `users` (`id`, `name`, `email`, `password_hash`, `role`, `is_active`
     (2, 'Chinedu Okafor', 'student@example.test', '$2y$10$yPBbixu5KiS3CCbc2HZYpOmbOMlJxkpHH0UOgN0LpWld/t2x23Imy', 'customer', 1),
     (3, 'Adaeze Nwosu', 'ada@example.test', '$2y$10$yPBbixu5KiS3CCbc2HZYpOmbOMlJxkpHH0UOgN0LpWld/t2x23Imy', 'customer', 1);
 
--- Customer Simulated Wallets (5000000 kobo = NGN 50,000.00)
-INSERT INTO `wallets` (`id`, `user_id`, `account_number`, `balance_kobo`, `currency`) VALUES
-    (1, 2, '2026000002', 5000000, 'NGN'),
-    (2, 3, '2026000003', 5000000, 'NGN');
+-- Customer Simulated Wallets (5000000 kobo = NGN 50,000.00; demo PIN = 1234)
+INSERT INTO `wallets` (`id`, `user_id`, `account_number`, `balance_kobo`, `pin_hash`, `currency`) VALUES
+    (1, 2, '2026000002', 5000000, '$2y$10$Yl1oKGmtHNaS./JIdnZBVO8t7Hc.z3UbR1BFSgg1GFq00rQq0r1Qe', 'NGN'),
+    (2, 3, '2026000003', 5000000, '$2y$10$Yl1oKGmtHNaS./JIdnZBVO8t7Hc.z3UbR1BFSgg1GFq00rQq0r1Qe', 'NGN');
 
 -- Opening Credit Ledger Entries (ensures wallet balance == sum of ledger entries)
 INSERT INTO `wallet_transactions` (`wallet_id`, `user_id`, `order_id`, `reference`, `type`, `category`, `amount_kobo`, `balance_after_kobo`, `description`) VALUES

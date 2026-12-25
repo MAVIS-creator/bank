@@ -36,6 +36,10 @@ final class CheckoutController
             $expectedRevision = Validator::requirePositiveInt($request->body, 'cart_revision');
         }
 
+        $pin = isset($request->body['pin']) && is_scalar($request->body['pin'])
+            ? (string) $request->body['pin']
+            : null;
+
         // Snapshot session cart and release PHP session lock before database transaction
         $sessionCart = Session::getCart();
         $actualRevision = Session::cartRevision();
@@ -47,7 +51,8 @@ final class CheckoutController
             $expectedRevision,
             $sessionCart,
             $actualRevision,
-            $request->ip
+            $request->ip,
+            $pin
         );
 
         // Clear the purchased cart only if cart_revision was not modified while checkout ran

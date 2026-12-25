@@ -55,10 +55,14 @@ Cart state is stored as `product_id => quantity` in PHP sessions and does not re
 
 | Method | Path | Access | Request / Response |
 |---|---|---|---|
-| `GET` | `/wallet` | Customer | Returns `{ id, account_number, balance_kobo, ledger_balance_kobo, reconciled, currency }`. |
+| `GET` | `/wallet` | Customer | Returns `{ id, account_number, balance_kobo, ledger_balance_kobo, reconciled, has_pin, pin_locked, pin_locked_until, currency }`. |
 | `GET` | `/wallet/transactions` | Customer | Query: `page`, `limit`; paginated own ledger entries (`credit` / `debit`, references, running `balance_after_kobo`). |
 | `POST` | `/wallet/topup` | Customer + CSRF | Body: `{ amount_kobo }` (10,000–50,000,000 kobo); `201` `{ wallet, transaction }`. Simulated self-funding with atomic wallet lock and ledger credit. |
-| `POST` | `/checkout` | Customer + CSRF | Header: `Idempotency-Key` (8–100 chars). Body: `{ cart_revision? }`. `201` `{ order_id, order_ref, payment_ref, total_kobo, balance_kobo, status, items, created_at }`. |
+| `POST` | `/wallet/pin` | Customer + CSRF | Body: `{ pin, current_pin?, password? }`; sets or updates 4-digit Transaction PIN (`0-9`) and clears lockout when verified with current PIN or account password. |
+| `GET` | `/wallet/recipient` | Customer | Query: `q` (10-digit account number or email); returns `{ name, account_number }` for transfer verification (`422 SELF_TRANSFER_FORBIDDEN` on self, `404` if missing). |
+| `POST` | `/wallet/transfer` | Customer + CSRF | Header: `Idempotency-Key`. Body: `{ recipient, amount_kobo, pin, note? }`; `201` atomic, deadlock-free P2P wallet transfer (locks both wallets `ORDER BY id ASC FOR UPDATE`). |
+| `GET` | `/wallet/transfers` | Customer | Query: `page`, `limit`; paginated sent and received P2P transfers. |
+| `POST` | `/checkout` | Customer + CSRF | Header: `Idempotency-Key` (8–100 chars). Body: `{ cart_revision?, pin? }` (`pin` required whenever wallet has a 4-digit PIN configured). `201` `{ order_id, order_ref, payment_ref, total_kobo, balance_kobo, status, items, created_at }`. |
 | `GET` | `/orders` | Customer | Query: `page`, `limit`; paginated own orders with nested line items. |
 | `GET` | `/orders/{id}` | Customer | Own order receipt details with historical `unit_price_kobo`, customer info, and `payment_ref`; returns `404 ORDER_NOT_FOUND` if missing or owned by another user. |
 

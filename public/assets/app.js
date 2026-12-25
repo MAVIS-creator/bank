@@ -5,7 +5,6 @@ const API_BASE = 'api/v1';
 
 const state = {
   ready: false,
-  loading: false,
   csrfToken: '',
   user: null,
   products: [],
@@ -14,10 +13,16 @@ const state = {
   cart: { items: [], total_kobo: 0, item_count: 0, cart_revision: 1, is_valid: true, warnings: [] },
   wallet: null,
   walletTx: { items: [], pagination: { page: 1, limit: 20, total: 0, total_pages: 1 } },
+  walletTransfers: { items: [], pagination: { page: 1, limit: 20, total: 0, total_pages: 1 } },
+  walletTab: 'transfer',
+  verifiedRecipient: null,
+  transferRecipientInput: '',
+  transferBusy: false,
   orders: { items: [], pagination: { page: 1, limit: 20, total: 0, total_pages: 1 } },
   currentOrder: null,
   checkoutError: '',
   checkoutBusy: false,
+  checkoutPin: '',
   idempotency: { revision: null, key: null },
   search: '',
   category: 'All',
@@ -77,20 +82,20 @@ function toast(message) {
   el.textContent = message;
   el.classList.add('visible');
   clearTimeout(toastTimer);
-  toastTimer = setTimeout(() => el.classList.remove('visible'), 3200);
+  toastTimer = setTimeout(() => el.classList.remove('visible'), 3400);
 }
 
-function generateIdempotencyKey() {
+function generateIdempotencyKey(prefix = 'chk_') {
   if (window.crypto && typeof window.crypto.randomUUID === 'function') {
-    return 'chk_' + window.crypto.randomUUID();
+    return prefix + window.crypto.randomUUID();
   }
-  return 'chk_' + Date.now().toString(36) + '_' + Math.random().toString(36).slice(2, 12);
+  return prefix + Date.now().toString(36) + '_' + Math.random().toString(36).slice(2, 12);
 }
 
 function getCheckoutIdempotencyKey() {
   const rev = state.cart.cart_revision;
   if (state.idempotency.revision !== rev || !state.idempotency.key) {
-    state.idempotency = { revision: rev, key: generateIdempotencyKey() };
+    state.idempotency = { revision: rev, key: generateIdempotencyKey('chk_') };
   }
   return state.idempotency.key;
 }
@@ -103,10 +108,8 @@ async function api(method, path, body = null, options = {}) {
   const headers = { Accept: 'application/json', ...(options.headers || {}) };
   const upper = method.toUpperCase();
 
-  if (upper !== 'GET' && upper !== 'HEAD') {
-    if (state.csrfToken) {
-      headers['X-CSRF-Token'] = state.csrfToken;
-    }
+  if (upper !== 'GET' && upper !== 'HEAD' && state.csrfToken) {
+    headers['X-CSRF-Token'] = state.csrfToken;
   }
 
   let fetchBody;
@@ -233,12 +236,14 @@ async function loadCart() {
 
 async function loadWallet(page = 1) {
   if (!state.user || state.user.role !== 'customer') return;
-  const [wallet, tx] = await Promise.all([
+  const [wallet, tx, transfers] = await Promise.all([
     api('GET', '/wallet'),
     api('GET', `/wallet/transactions?page=${page}&limit=20`),
+    api('GET', '/wallet/transfers?page=1&limit=15'),
   ]);
   state.wallet = wallet;
   state.walletTx = tx;
+  state.walletTransfers = transfers;
 }
 
 async function loadOrders(page = 1) {
@@ -287,7 +292,7 @@ function renderCatalog() {
       <div>
         <div class="eyebrow">Your campus marketplace</div>
         <h1>Everything you need, right here.</h1>
-        <p>Shop electronics, stationery and everyday essentials on your local network with real-time shared inventory and simulated wallet payments.</p>
+        <p>Shop electronics, stationery and everyday essentials on your local network with shared inventory, P2P wallet transfers, and PIN-protected simulated payments.</p>
         <a href="#products" data-action="browse">Explore the store</a>
       </div>
       <div class="art" aria-hidden="true">🛍️</div>
@@ -341,12 +346,15 @@ function renderSummary(isCheckout = false) {
   const totalKobo = state.cart.total_kobo || 0;
   const isCustomer = state.user && state.user.role === 'customer';
   const balanceKobo = state.wallet ? state.wallet.balance_kobo : 0;
+  const needsPin = isCustomer && state.wallet && state.wallet.has_pin;
+  const pinLocked = isCustomer && state.wallet && state.wallet.pin_locked;
   const canPay =
     isCustomer &&
     state.cart.items.length > 0 &&
     state.cart.is_valid &&
     state.wallet &&
     totalKobo <= balanceKobo &&
+    !pinLocked &&
     !state.checkoutBusy;
 
   return `
@@ -364,8 +372,19 @@ function renderSummary(isCheckout = false) {
             }
             ${
               isCustomer && state.wallet && totalKobo > balanceKobo
-                ? `<p class="danger small">Insufficient wallet balance. <a href="#wallet">Fund your simulated wallet</a>.</p>`
+                ? `<p class="danger small" style="margin-top:10px">Insufficient wallet balance. <a href="#wallet">Fund your simulated wallet</a>.</p>`
                 : ''
+            }
+            ${
+              pinLocked
+                ? `<p class="danger small" style="margin-top:10px">Your Transaction PIN is temporarily locked. Reset it in <a href="#wallet">Wallet → PIN</a>.</p>`
+                : needsPin
+                  ? `<div class="pin-box">
+                      <label for="checkout-pin">4-Digit Transaction PIN</label>
+                      <input id="checkout-pin" class="pin-input" type="password" inputmode="numeric" pattern="[0-9]{4}" maxlength="4" placeholder="••••" value="${esc(state.checkoutPin)}" autocomplete="off">
+                      <div class="small muted" style="margin-top:4px">Seeded demo accounts use PIN <code>1234</code></div>
+                    </div>`
+                  : ''
             }
             <button class="wide" data-action="purchase" ${canPay ? '' : 'disabled'}>
               ${state.checkoutBusy ? 'Processing payment…' : 'Confirm simulated payment'}
@@ -435,7 +454,7 @@ function renderCheckout() {
     <div class="split">
       <section class="panel">
         <h2>Simulated wallet payment</h2>
-        <p class="muted">Prices, stock availability, and wallet balances are verified atomically on the server using InnoDB transactions.</p>
+        <p class="muted">Prices, stock availability, Transaction PIN, and wallet balances are verified atomically on the server using InnoDB transactions.</p>
         ${
           !state.user
             ? `<div class="alert warn">Please sign in with a customer account before completing checkout. Your guest cart will be preserved. <a href="#account"><strong>Sign in / Register</strong></a></div>`
@@ -472,7 +491,7 @@ function renderAccount(isRegister = false) {
           </div>
           <p class="small muted" style="margin-top:14px">Member since ${formatDate(state.user.created_at)}</p>
           <div class="actions" style="margin-top:16px">
-            ${state.user.role === 'admin' ? '<a href="#admin"><button type="button">Open Admin Dashboard</button></a>' : '<a href="#wallet"><button type="button">View Wallet</button></a>'}
+            ${state.user.role === 'admin' ? '<a href="#admin"><button type="button">Open Admin Dashboard</button></a>' : '<a href="#wallet"><button type="button">View Wallet & Transfers</button></a>'}
             <button class="secondary" data-action="logout">Sign out</button>
           </div>
         </section>
@@ -494,8 +513,8 @@ function renderAccount(isRegister = false) {
       <h1>${isRegister ? 'Create your account' : 'Welcome back'}</h1>
       <p class="muted">${
         isRegister
-          ? 'Registering automatically creates your simulated CampusCart wallet funded with ₦50,000.00.'
-          : 'Sign in to access your simulated wallet, checkout, and order history.'
+          ? 'Registering automatically creates your simulated CampusCart wallet funded with ₦50,000.00 and secures it with your 4-digit Transaction PIN.'
+          : 'Sign in to access your simulated wallet, P2P transfers, checkout, and order history.'
       }</p>
       <form data-form="${isRegister ? 'register' : 'login'}">
         ${
@@ -507,6 +526,11 @@ function renderAccount(isRegister = false) {
         <input id="email" name="email" type="email" autocomplete="email" placeholder="student@example.test" required>
         <label for="password">Password</label>
         <input id="password" type="password" name="password" minlength="8" autocomplete="${isRegister ? 'new-password' : 'current-password'}" required>
+        ${
+          isRegister
+            ? '<label for="reg-pin">4-Digit Transaction PIN</label><input id="reg-pin" class="pin-input" name="pin" type="password" inputmode="numeric" pattern="[0-9]{4}" maxlength="4" placeholder="••••" required>'
+            : ''
+        }
         <button type="submit">${isRegister ? 'Create account & wallet' : 'Sign in'}</button>
       </form>
       <p class="small" style="margin-top:14px">
@@ -518,13 +542,95 @@ function renderAccount(isRegister = false) {
         !isRegister
           ? `<div class="hint-box">
               <strong>Classroom test accounts:</strong><br>
-              Customer 1: <code>student@example.test</code> / <code>Student1234!</code><br>
-              Customer 2: <code>ada@example.test</code> / <code>Student1234!</code><br>
+              Customer 1: <code>student@example.test</code> / <code>Student1234!</code> (Acct <code>2026000002</code>, PIN <code>1234</code>)<br>
+              Customer 2: <code>ada@example.test</code> / <code>Student1234!</code> (Acct <code>2026000003</code>, PIN <code>1234</code>)<br>
               Admin: <code>admin@campuscart.test</code> / <code>Admin1234!</code>
             </div>`
           : ''
       }
     </section>`;
+}
+
+function renderWalletActionPanel(w) {
+  const tab = state.walletTab;
+
+  let body = '';
+  if (tab === 'transfer') {
+    body = `
+      <h3>Send money to another student</h3>
+      <p class="small muted">Instant, atomic user-to-user transfer using their 10-digit account number or email.</p>
+      ${
+        !w.has_pin
+          ? `<div class="alert warn">Set a 4-digit Transaction PIN first before sending transfers. <button class="secondary sm" data-action="wallet-tab" data-tab="pin" style="margin-left:6px">Set PIN</button></div>`
+          : w.pin_locked
+            ? `<div class="alert err">Your Transaction PIN is temporarily locked. Reset it in the <strong>PIN</strong> tab using your account password.</div>`
+            : `<form data-form="transfer">
+                <label>Recipient Account # or Email
+                  <div class="input-row">
+                    <input id="transfer-recipient" name="recipient" value="${esc(state.transferRecipientInput)}" placeholder="2026000003 or ada@example.test" required>
+                    <button type="button" class="secondary sm" data-action="verify-recipient">Verify</button>
+                  </div>
+                </label>
+                ${
+                  state.verifiedRecipient
+                    ? `<div class="verified-badge">Verified: ${esc(state.verifiedRecipient.name)} · <span class="mono">${esc(state.verifiedRecipient.account_number)}</span></div>`
+                    : ''
+                }
+                <label>Amount (NGN)
+                  <input name="amount_ngn" type="number" min="1" max="500000" step="1" placeholder="2500" required>
+                </label>
+                <label>Note (optional)
+                  <input name="note" maxlength="160" placeholder="e.g. Lab manual split">
+                </label>
+                <label>4-Digit Transaction PIN
+                  <input class="pin-input" name="pin" type="password" inputmode="numeric" pattern="[0-9]{4}" maxlength="4" placeholder="••••" autocomplete="off" required>
+                </label>
+                <button class="wide" type="submit" ${state.transferBusy ? 'disabled' : ''}>
+                  ${state.transferBusy ? 'Sending transfer…' : 'Send transfer'}
+                </button>
+              </form>`
+      }`;
+  } else if (tab === 'topup') {
+    body = `
+      <h3>Simulate wallet funding</h3>
+      <p class="small muted">Add simulated NGN funds to test checkout or P2P transfers on your local network.</p>
+      <form data-form="topup">
+        <label>Amount (NGN)
+          <input name="amount_ngn" type="number" min="100" max="500000" step="100" value="10000" required>
+        </label>
+        <button class="wide" type="submit">Add simulated funds</button>
+      </form>`;
+  } else {
+    body = `
+      <h3>${w.has_pin ? 'Change 4-digit Transaction PIN' : 'Set 4-digit Transaction PIN'}</h3>
+      <p class="small muted">Your Transaction PIN protects both checkout payments and user-to-user wallet transfers.</p>
+      <form data-form="pin">
+        ${
+          w.has_pin
+            ? `<label>Current 4-Digit PIN (or leave blank and enter password below)
+                <input class="pin-input" name="current_pin" type="password" inputmode="numeric" pattern="[0-9]{4}" maxlength="4" placeholder="••••" autocomplete="off">
+              </label>
+              <label>Account Password (use if resetting a forgotten/locked PIN)
+                <input name="password" type="password" autocomplete="current-password">
+              </label>`
+            : ''
+        }
+        <label>New 4-Digit PIN
+          <input class="pin-input" name="pin" type="password" inputmode="numeric" pattern="[0-9]{4}" maxlength="4" placeholder="••••" autocomplete="off" required>
+        </label>
+        <button class="wide" type="submit">${w.has_pin ? 'Update Transaction PIN' : 'Save Transaction PIN'}</button>
+      </form>`;
+  }
+
+  return `
+    <aside class="panel fields">
+      <div class="wallet-tabs" role="tablist">
+        <button type="button" class="${tab === 'transfer' ? 'active' : ''}" data-action="wallet-tab" data-tab="transfer">Send Money</button>
+        <button type="button" class="${tab === 'topup' ? 'active' : ''}" data-action="wallet-tab" data-tab="topup">Top-Up</button>
+        <button type="button" class="${tab === 'pin' ? 'active' : ''}" data-action="wallet-tab" data-tab="pin">PIN</button>
+      </div>
+      ${body}
+    </aside>`;
 }
 
 function renderWallet() {
@@ -540,21 +646,56 @@ function renderWallet() {
 
   const w = state.wallet;
   const txList = state.walletTx.items || [];
+  const transfers = state.walletTransfers.items || [];
 
   return `
     <h1>Virtual wallet</h1>
     <div class="split">
-      <div>
-        <div class="wallet">
-          <div class="eyebrow">Available simulated balance</div>
+      <div class="stack">
+        <div class="wallet" style="margin-bottom:0;max-width:none">
+          <div class="row">
+            <div class="eyebrow">Available simulated balance</div>
+            <span class="pill ${w.pin_locked ? 'err' : w.has_pin ? '' : 'warn'}">
+              ${w.pin_locked ? 'PIN Locked' : w.has_pin ? '4-Digit PIN Active' : 'PIN Not Set'}
+            </span>
+          </div>
           <div class="price">${money(w.balance_kobo)}</div>
           <div class="wallet-meta">
             <span>Account: <strong class="mono">${esc(w.account_number)}</strong></span>
             <span>Currency: <strong>${esc(w.currency)}</strong></span>
             <span>Ledger: <strong>${w.reconciled ? 'Reconciled ✓' : 'Mismatch'}</strong></span>
           </div>
-          <p class="small" style="color:#d0e4d7;margin:12px 0 0">Classroom simulation only · Not redeemable for real money.</p>
+          <p class="small" style="color:#d0e4d7;margin:12px 0 0">Share your account number (<span class="mono">${esc(w.account_number)}</span>) to receive simulated P2P transfers on the LAN.</p>
         </div>
+
+        ${
+          transfers.length
+            ? `<section class="panel">
+                <h2>Recent P2P transfers</h2>
+                <div class="table-wrap" style="margin-top:12px">
+                  <table>
+                    <thead><tr><th>Reference</th><th>Direction</th><th>Counterparty</th><th>Amount</th><th>Note</th><th>Date</th></tr></thead>
+                    <tbody>
+                      ${transfers
+                        .map(
+                          (t) => `
+                        <tr>
+                          <td class="mono">${esc(t.reference)}</td>
+                          <td><span class="pill ${t.direction === 'received' ? '' : 'warn'}">${t.direction === 'received' ? 'Received' : 'Sent'}</span></td>
+                          <td>${esc(t.counterparty_name)}<div class="small muted mono">${esc(t.counterparty_account)}</div></td>
+                          <td><strong class="${t.direction === 'received' ? 'success' : 'danger'}">${t.direction === 'received' ? '+' : '−'}${money(t.amount_kobo)}</strong></td>
+                          <td class="small muted">${esc(t.note || '—')}</td>
+                          <td class="small muted">${formatDate(t.created_at)}</td>
+                        </tr>`
+                        )
+                        .join('')}
+                    </tbody>
+                  </table>
+                </div>
+              </section>`
+            : ''
+        }
+
         <section class="panel">
           <h2>Transaction ledger</h2>
           ${
@@ -582,16 +723,7 @@ function renderWallet() {
           }
         </section>
       </div>
-      <aside class="panel fields">
-        <h3>Simulate wallet funding</h3>
-        <p class="small muted">Add simulated NGN funds to test checkout scenarios on your local network.</p>
-        <form data-form="topup">
-          <label>Amount (NGN)
-            <input name="amount_ngn" type="number" min="100" max="500000" step="100" value="10000" required>
-          </label>
-          <button class="wide" type="submit">Add simulated funds</button>
-        </form>
-      </aside>
+      ${renderWalletActionPanel(w)}
     </div>`;
 }
 
@@ -1015,6 +1147,18 @@ async function syncRouteData() {
   render();
 }
 
+document.addEventListener('input', (e) => {
+  if (e.target && e.target.id === 'checkout-pin') {
+    state.checkoutPin = e.target.value.replace(/\D/g, '').slice(0, 4);
+    e.target.value = state.checkoutPin;
+  } else if (e.target && e.target.id === 'transfer-recipient') {
+    state.transferRecipientInput = e.target.value;
+    state.verifiedRecipient = null;
+  } else if (e.target && e.target.classList && e.target.classList.contains('pin-input')) {
+    e.target.value = e.target.value.replace(/\D/g, '').slice(0, 4);
+  }
+});
+
 document.addEventListener('click', async (e) => {
   const btn = e.target.closest('[data-action]');
   if (!btn) return;
@@ -1085,25 +1229,37 @@ document.addEventListener('click', async (e) => {
 
       case 'purchase': {
         if (state.checkoutBusy) return;
+        const pinInputEl = document.querySelector('#checkout-pin');
+        const enteredPin = pinInputEl ? pinInputEl.value.trim() : state.checkoutPin;
+        if (state.wallet && state.wallet.has_pin && !/^\d{4}$/.test(enteredPin)) {
+          state.checkoutError = 'Please enter your 4-digit Transaction PIN to confirm payment.';
+          toast(state.checkoutError);
+          render();
+          document.querySelector('#checkout-pin')?.focus();
+          return;
+        }
+
         state.checkoutBusy = true;
         state.checkoutError = '';
         render();
 
         try {
           const idemKey = getCheckoutIdempotencyKey();
-          const result = await api(
-            'POST',
-            '/checkout',
-            { cart_revision: state.cart.cart_revision },
-            { headers: { 'Idempotency-Key': idemKey } }
-          );
+          const payload = { cart_revision: state.cart.cart_revision };
+          if (state.wallet && state.wallet.has_pin) {
+            payload.pin = enteredPin;
+          }
+          const result = await api('POST', '/checkout', payload, {
+            headers: { 'Idempotency-Key': idemKey },
+          });
           resetIdempotencyKey();
+          state.checkoutPin = '';
           await Promise.all([loadCart(), loadProducts(1), loadWallet(), loadOrders(1)]);
           toast(`Payment successful · ${result.order_ref}`);
           location.hash = `order/${result.order_id}`;
         } catch (err) {
           state.checkoutError = err.message || 'Checkout failed.';
-          if (err.status === 409) {
+          if (err.status === 409 || err.status === 429) {
             await Promise.all([loadCart(), loadProducts(1), loadWallet()]);
           }
           toast(state.checkoutError);
@@ -1114,10 +1270,31 @@ document.addEventListener('click', async (e) => {
         break;
       }
 
+      case 'wallet-tab':
+        state.walletTab = btn.dataset.tab || 'transfer';
+        render();
+        break;
+
+      case 'verify-recipient': {
+        const input = document.querySelector('#transfer-recipient');
+        const q = input ? input.value.trim() : '';
+        if (!q) {
+          toast('Enter an account number or email to verify');
+          return;
+        }
+        state.transferRecipientInput = q;
+        state.verifiedRecipient = await api('GET', '/wallet/recipient?q=' + encodeURIComponent(q));
+        toast(`Verified: ${state.verifiedRecipient.name}`);
+        render();
+        break;
+      }
+
       case 'logout': {
         await api('POST', '/auth/logout');
         state.user = null;
         state.wallet = null;
+        state.verifiedRecipient = null;
+        state.checkoutPin = '';
         state.orders = { items: [], pagination: { page: 1, limit: 20, total: 0, total_pages: 1 } };
         state.admin.dashboard = null;
         resetIdempotencyKey();
@@ -1227,6 +1404,7 @@ document.addEventListener('submit', async (e) => {
           name: String(fd.get('name') || '').trim(),
           email: String(fd.get('email') || '').trim(),
           password: String(fd.get('password') || ''),
+          pin: String(fd.get('pin') || '').trim(),
         });
         state.user = data.user;
         state.csrfToken = data.csrf_token;
@@ -1247,6 +1425,45 @@ document.addEventListener('submit', async (e) => {
         }
         state.user = await api('PATCH', '/auth/me', payload);
         toast('Profile updated');
+        render();
+        break;
+      }
+
+      case 'transfer': {
+        if (state.transferBusy) return;
+        state.transferBusy = true;
+        render();
+        try {
+          const amountKobo = Math.round(Number(fd.get('amount_ngn')) * 100);
+          const recipient = String(fd.get('recipient') || '').trim();
+          const note = String(fd.get('note') || '').trim();
+          const pin = String(fd.get('pin') || '').trim();
+          const res = await api(
+            'POST',
+            '/wallet/transfer',
+            { recipient, amount_kobo: amountKobo, note, pin },
+            { headers: { 'Idempotency-Key': generateIdempotencyKey('trf_') } }
+          );
+          state.verifiedRecipient = null;
+          state.transferRecipientInput = '';
+          await loadWallet(1);
+          toast(`Sent ${money(res.amount_kobo)} to ${res.recipient.name} (${res.reference})`);
+        } finally {
+          state.transferBusy = false;
+          render();
+        }
+        break;
+      }
+
+      case 'pin': {
+        const payload = { pin: String(fd.get('pin') || '').trim() };
+        const curPin = String(fd.get('current_pin') || '').trim();
+        const pw = String(fd.get('password') || '');
+        if (curPin) payload.current_pin = curPin;
+        if (pw) payload.password = pw;
+        await api('POST', '/wallet/pin', payload);
+        await loadWallet(1);
+        toast('4-digit Transaction PIN saved');
         render();
         break;
       }
@@ -1307,6 +1524,10 @@ document.addEventListener('submit', async (e) => {
       }
     }
   } catch (err) {
+    if (err.status === 429) {
+      await loadWallet(1);
+      render();
+    }
     toast(err.message || 'Request failed');
   } finally {
     if (submitBtn) submitBtn.disabled = false;

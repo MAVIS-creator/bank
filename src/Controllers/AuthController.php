@@ -44,8 +44,12 @@ final class AuthController
         $name = Validator::requireString($request->body, 'name', 2, 100);
         $email = Validator::requireEmail($request->body, 'email');
         $password = Validator::requirePassword($request->body, 'password', 8);
+        $pin = null;
+        if (array_key_exists('pin', $request->body) && $request->body['pin'] !== '' && $request->body['pin'] !== null) {
+            $pin = Validator::requirePin($request->body, 'pin');
+        }
 
-        $data = $this->authService->register($name, $email, $password, $request->ip);
+        $data = $this->authService->register($name, $email, $password, $request->ip, $pin);
         Session::close();
 
         Response::success($data, 201);

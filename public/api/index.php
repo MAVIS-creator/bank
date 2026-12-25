@@ -58,7 +58,7 @@ try {
     $productService = new ProductService($pdo, $config);
     $cartService = new CartService($pdo);
     $walletService = new WalletService($pdo, $config);
-    $checkoutService = new CheckoutService($pdo);
+    $checkoutService = new CheckoutService($pdo, $walletService);
     $orderService = new OrderService($pdo);
     $adminService = new AdminService($pdo, $config);
 
@@ -93,10 +93,14 @@ try {
     $router->delete('/cart/items/{id}', [$cart, 'removeItem']);
     $router->delete('/cart', [$cart, 'clear']);
 
-    // Customer wallet, checkout & orders
+    // Customer wallet, P2P transfers, Transaction PIN, checkout & orders
     $router->get('/wallet', [$wallet, 'show']);
     $router->get('/wallet/transactions', [$wallet, 'transactions']);
     $router->post('/wallet/topup', [$wallet, 'topUp']);
+    $router->post('/wallet/pin', [$wallet, 'setPin']);
+    $router->get('/wallet/recipient', [$wallet, 'lookupRecipient']);
+    $router->post('/wallet/transfer', [$wallet, 'transfer']);
+    $router->get('/wallet/transfers', [$wallet, 'transfers']);
     $router->post('/checkout', [$checkout, 'checkout']);
     $router->get('/orders', [$orders, 'index']);
     $router->get('/orders/{id}', [$orders, 'show']);

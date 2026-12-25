@@ -55,6 +55,18 @@ final class Validator
         return $password;
     }
 
+    public static function requirePin(array $data, string $field = 'pin'): string
+    {
+        if (!array_key_exists($field, $data) || !is_scalar($data[$field])) {
+            throw new ApiException(422, 'PIN_REQUIRED', 'A 4-digit Transaction PIN is required.', ['field' => $field]);
+        }
+        $pin = trim((string) $data[$field]);
+        if (!preg_match('/^\d{4}$/', $pin)) {
+            throw new ApiException(422, 'INVALID_PIN_FORMAT', 'Transaction PIN must be exactly 4 numeric digits (0-9).', ['field' => $field]);
+        }
+        return $pin;
+    }
+
     public static function requirePositiveInt(
         array $data,
         string $field,

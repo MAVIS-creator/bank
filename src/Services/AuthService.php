@@ -26,11 +26,17 @@ final class AuthService
     /**
      * @return array<string, mixed>
      */
-    public function register(string $name, string $email, string $password, string $ip): array
-    {
+    public function register(
+        string $name,
+        string $email,
+        string $password,
+        string $ip,
+        ?string $pin = null
+    ): array {
         $initialKobo = (int) ($this->config['wallet']['initial_kobo'] ?? 5000000);
         $currency = (string) ($this->config['wallet']['currency'] ?? 'NGN');
         $passwordHash = password_hash($password, PASSWORD_DEFAULT);
+        $pinHash = ($pin !== null && $pin !== '') ? password_hash($pin, PASSWORD_DEFAULT) : null;
 
         $existingStmt = $this->pdo->prepare('SELECT id FROM users WHERE email = ? LIMIT 1');
         $existingStmt->execute([$email]);
@@ -39,7 +45,7 @@ final class AuthService
         }
 
         try {
-            $result = Database::transaction($this->pdo, function (PDO $pdo) use ($name, $email, $passwordHash, $initialKobo, $currency, $ip): array {
+            $result = Database::transaction($this->pdo, function (PDO $pdo) use ($name, $email, $passwordHash, $pinHash, $initialKobo, $currency, $ip): array {
                 $userStmt = $pdo->prepare(
                     'INSERT INTO users (name, email, password_hash, role, is_active) VALUES (?, ?, ?, ?, 1)'
                 );
@@ -48,9 +54,9 @@ final class AuthService
 
                 $accountNumber = sprintf('2026%06d', $userId);
                 $walletStmt = $pdo->prepare(
-                    'INSERT INTO wallets (user_id, account_number, balance_kobo, currency) VALUES (?, ?, ?, ?)'
+                    'INSERT INTO wallets (user_id, account_number, balance_kobo, pin_hash, currency) VALUES (?, ?, ?, ?, ?)'
                 );
-                $walletStmt->execute([$userId, $accountNumber, $initialKobo, $currency]);
+                $walletStmt->execute([$userId, $accountNumber, $initialKobo, $pinHash, $currency]);
                 $walletId = (int) $pdo->lastInsertId();
 
                 $ref = sprintf('CC-INIT-%010d', $userId);
@@ -76,7 +82,12 @@ final class AuthService
                     'user_registered',
                     'user',
                     $userId,
-                    ['email' => $email, 'initial_wallet_kobo' => $initialKobo, 'account_number' => $accountNumber],
+                    [
+                        'email' => $email,
+                        'initial_wallet_kobo' => $initialKobo,
+                        'account_number' => $accountNumber,
+                        'has_pin' => $pinHash !== null,
+                    ],
                     $ip
                 );
 
@@ -96,6 +107,7 @@ final class AuthService
                         'id' => $walletId,
                         'account_number' => $accountNumber,
                         'balance_kobo' => $initialKobo,
+                        'has_pin' => $pinHash !== null,
                         'currency' => $currency,
                     ],
                 ];

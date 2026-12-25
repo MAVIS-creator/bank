@@ -1,0 +1,19 @@
+# CampusCart Root Apache Protection
+# Prevents direct HTTP access to backend source code, config, SQL, and env files
+# when the repository is placed directly inside XAMPP htdocs/bank/.
+
+Options -Indexes
+
+<IfModule mod_rewrite.c>
+    RewriteEngine On
+
+    # Block direct web access to private directories and sensitive files
+    RewriteRule ^(\.env|\.env\.example|\.git|config|database|docs|src|tests)(/|$) - [F,L]
+
+    # Redirect root folder visits (e.g. http://localhost/bank/) to public/
+    RewriteRule ^$ public/ [L,R=302]
+</IfModule>
+
+<FilesMatch "^\.">
+    Require all denied
+</FilesMatch>

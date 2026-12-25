@@ -3,13 +3,32 @@
 <head>
 <meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>CampusCart | LAN Store</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 36 36'%3E%3Crect width='36' height='36' rx='10' fill='%23176b4a'/%3E%3Ctext x='50%25' y='55%25' dominant-baseline='middle' text-anchor='middle' fill='white' font-family='system-ui,sans-serif' font-weight='800' font-size='21'%3EC%3C/text%3E%3C/svg%3E">
 <link rel="stylesheet" href="assets/style.css">
 <script defer src="assets/app.js"></script>
 </head>
 <body>
-<header class="header"><a class="brand" href="#shop"><span class="logo">C</span>Campus<span>Cart</span></a><nav aria-label="Main navigation"><a href="#shop">Shop</a><a href="#orders">Orders</a><a href="#wallet">Wallet</a><a href="#cart" id="cart-link">Cart (0)</a><a href="#account" id="account-link">Sign in</a></nav></header>
-<div class="notice">Classroom prototype · Offline demo · Virtual money only <a href="#admin">Admin preview</a></div>
+<header class="header">
+  <a class="brand" href="#shop"><span class="logo">C</span>Campus<span>Cart</span></a>
+  <nav aria-label="Main navigation">
+    <a href="#shop">Shop</a>
+    <a href="#orders" id="orders-link">Orders</a>
+    <a href="#wallet" id="wallet-link">Wallet</a>
+    <a href="#cart" id="cart-link">Cart (0)</a>
+    <a href="#admin" id="admin-link" hidden>Admin</a>
+    <a href="#account" id="account-link">Sign in</a>
+  </nav>
+</header>
+<div class="notice">
+  <span>CSC 415 LAN E-Commerce · Offline Local Network · Simulated Wallet Only</span>
+  <span id="notice-right"><a href="#admin">Admin portal</a></span>
+</div>
 <main id="app" tabindex="-1"></main>
-<footer><strong>CampusCart</strong><span>CSC 415 · LAN e-commerce assignment</span><span>No real payments</span></footer>
+<footer>
+  <strong>CampusCart</strong>
+  <span>CSC 415 · LAN e-commerce &amp; simulated wallet</span>
+  <span>No real payments</span>
+</footer>
 <div id="toast" role="status" aria-live="polite"></div>
-</body></html>
+</body>
+</html>

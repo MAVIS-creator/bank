@@ -1,0 +1,5 @@
+# Never execute scripts inside uploaded product images directory
+Options -Indexes -ExecCGI
+<FilesMatch "\.(php|phtml|php3|php4|php5|php8|phar|pl|py|cgi|sh|exe)$">
+    Require all denied
+</FilesMatch>

@@ -1,50 +1,120 @@
-# CSC 415 — Proposed API contract (Phase 2)
-Status: designed, not implemented. Same-origin PHP JSON endpoints under /api/v1 (Apache routing or a PHP front controller). Use PHP 8.1+, PDO and MySQL/MariaDB with InnoDB. No CDN, internet or payment gateway needed. All money is integer kobo (5000000 = ₦50,000). All timestamps ISO 8601 UTC. Pagination defaults 20, maximum 100. JSON responses: {"data":...} or {"error":{"code":"...","message":"..."}}. No real credentials in test data.
+# CSC 415 — CampusCart REST API Contract (Implemented)
 
-## Authentication and session
-| Method | Path | Access | Request / response |
+**Status:** Implemented and verified against PHP 8.3 + MariaDB 10.11 (InnoDB).
+
+- **Base Path:** `/api/v1` (resolved relative to `public/`, e.g. `http://localhost/bank/public/api/v1` or `http://192.168.1.10/bank/public/api/v1`)
+- **Runtime:** PHP 8.1+, PDO (`ATTR_EMULATE_PREPARES = false`), MySQL/MariaDB InnoDB. No internet, CDN, or external payment gateway required.
+- **Currency:** All monetary values are integer **kobo** (`5000000` = ₦50,000.00).
+- **Timestamps:** ISO 8601 UTC (`YYYY-MM-DDTHH:MM:SSZ`).
+- **Pagination:** Default `limit=20`, maximum `limit=100`, `page>=1`.
+- **Envelopes:**
+  - Success: `{"data": ...}` (or empty body with `204 No Content`)
+  - Error: `{"error": {"code": "...", "message": "...", "details": {...}}}`
+- **CSRF Header:** Every `POST`, `PATCH`, and `DELETE` request requires `X-CSRF-Token` matching the current PHP session token returned by `GET /auth/session` (or rotated after login/register).
+
+---
+
+## Authentication and Session
+
+| Method | Path | Access | Request / Response |
 |---|---|---|---|
-| GET | /auth/session | Public | current user or null; CSRF token |
-| POST | /auth/register | Public + CSRF | name,email,password; 201 user; create wallet and initial credit atomically |
-| POST | /auth/login | Public + CSRF | email,password; 200 user and rotated CSRF token |
-| POST | /auth/logout | Signed in + CSRF | destroy session; 204 |
-| GET | /auth/me | Signed in | id,name,email,role |
+| `GET` | `/auth/session` | Public | Returns `{ user, csrf_token, cart_count, cart_revision }` |
+| `POST` | `/auth/register` | Public + CSRF | Body: `{ name, email, password }`; `201` `{ user, wallet, csrf_token }`. Atomically creates customer account, `2026XXXXXX` wallet (`5000000` kobo), initial credit ledger entry, and preserves guest cart. |
+| `POST` | `/auth/login` | Public + CSRF | Body: `{ email, password }`; `200` `{ user, csrf_token }`. Regenerates session ID, preserves guest cart, rotates CSRF token. Rate-limited (`429 RATE_LIMITED`). |
+| `POST` | `/auth/logout` | Signed in + CSRF | Destroys PHP session and expires session cookie; `204 No Content`. |
+| `GET` | `/auth/me` | Signed in | Returns `{ id, name, email, role, created_at }`. |
+| `PATCH` | `/auth/me` | Signed in + CSRF | Body: `{ name, current_password?, new_password? }`; `200` updated user profile. |
+
+---
+
 ## Catalogue
-| Method | Path | Access | Request / response |
+
+| Method | Path | Access | Request / Response |
 |---|---|---|---|
-| GET | /products | Public | q,category,page,limit; list of active products, stock, price_kobo |
-| GET | /products/{id} | Public | product or 404 |
-| GET | /categories | Public | distinct active product categories |
-## Session cart
-| Method | Path | Access | Request / response |
+| `GET` | `/products` | Public | Query: `q`, `category`, `page`, `limit`; returns `{ items, pagination }` of active products with `price_kobo`, `stock`, `icon`, `image_url`. |
+| `GET` | `/products/{id}` | Public | Active product details or `404 PRODUCT_NOT_FOUND`. |
+| `GET` | `/categories` | Public | Distinct active categories with `id`, `name`, `slug`, `product_count`. |
+
+---
+
+## Session Cart
+
+| Method | Path | Access | Request / Response |
 |---|---|---|---|
-| GET | /cart | Public | items with product_id,quantity,price_kobo,available_stock; total_kobo |
-| POST | /cart/items | Public + CSRF | product_id,quantity; add quantity |
-| PATCH | /cart/items/{id} | Public + CSRF | quantity (absolute positive integer) |
-| DELETE | /cart/items/{id} | Public + CSRF | remove line |
-| DELETE | /cart | Public + CSRF | clear cart |
-Cart stored as product ID => quantity in PHP session; database is authoritative for price/stock. Cart does not reserve inventory. Regenerate session ID on login and preserve guest cart. Release session lock when appropriate, but prevent stale cart mutation during checkout or use cart revision.
-## Wallet, checkout and orders
-| Method | Path | Access | Request / response |
+| `GET` | `/cart` | Public | Returns `{ items, total_kobo, item_count, cart_revision, is_valid, warnings }` hydrated with authoritative DB prices and stock. |
+| `POST` | `/cart/items` | Public + CSRF | Body: `{ product_id, quantity }`; adds quantity, validates stock (`409 OUT_OF_STOCK`), rejects client pricing fields (`422 CLIENT_PRICING_FORBIDDEN`). |
+| `PATCH` | `/cart/items/{id}` | Public + CSRF | Body: `{ quantity }` (positive integer); sets absolute quantity, validates stock. |
+| `DELETE` | `/cart/items/{id}` | Public + CSRF | Removes line item from session cart. |
+| `DELETE` | `/cart` | Public + CSRF | Clears entire session cart. |
+
+Cart state is stored as `product_id => quantity` in PHP sessions and does not reserve inventory. Every cart mutation increments `cart_revision`.
+
+---
+
+## Wallet, Checkout and Orders
+
+| Method | Path | Access | Request / Response |
 |---|---|---|---|
-| GET | /wallet | Customer | balance_kobo |
-| GET | /wallet/transactions | Customer | paginated own ledger entries |
-| POST | /checkout | Customer + CSRF | Idempotency-Key header, cart_revision; 201 order_id,total_kobo,balance_kobo,status; repeat same key returns original outcome |
-| GET | /orders | Customer | paginated own orders |
-| GET | /orders/{id} | Customer | own order, items, payment reference; 404 if not owned |
-No client-supplied totals or wallet amounts accepted. Checkout uses one database transaction: lock customer wallet, check existing idempotency record, lock product rows in sorted ID order, verify active stock and server prices, validate balance, conditional stock decrement, debit wallet, insert order/items/ledger, commit; then clear purchased session cart. Roll back all changes on failure. Unique (user_id,idempotency_key) and unique ledger order_id. Retry deadlocks only within a bounded policy. Duplicate keys with different checkout intent are rejected. Failed checkouts never debit wallets. Use current committed order if response lost. Two separate sessions competing for stock=1 must yield one success and one 409 OUT_OF_STOCK.
+| `GET` | `/wallet` | Customer | Returns `{ id, account_number, balance_kobo, ledger_balance_kobo, reconciled, currency }`. |
+| `GET` | `/wallet/transactions` | Customer | Query: `page`, `limit`; paginated own ledger entries (`credit` / `debit`, references, running `balance_after_kobo`). |
+| `POST` | `/wallet/topup` | Customer + CSRF | Body: `{ amount_kobo }` (10,000–50,000,000 kobo); `201` `{ wallet, transaction }`. Simulated self-funding with atomic wallet lock and ledger credit. |
+| `POST` | `/checkout` | Customer + CSRF | Header: `Idempotency-Key` (8–100 chars). Body: `{ cart_revision? }`. `201` `{ order_id, order_ref, payment_ref, total_kobo, balance_kobo, status, items, created_at }`. |
+| `GET` | `/orders` | Customer | Query: `page`, `limit`; paginated own orders with nested line items. |
+| `GET` | `/orders/{id}` | Customer | Own order receipt details with historical `unit_price_kobo`, customer info, and `payment_ref`; returns `404 ORDER_NOT_FOUND` if missing or owned by another user. |
+
+### Checkout Transaction Invariants
+
+1. No client-supplied monetary fields (`price_kobo`, `total_kobo`, `amount_kobo`, `balance_kobo`) are accepted (`422 CLIENT_PRICING_FORBIDDEN`).
+2. Session cart snapshot is read and the PHP session lock is released before entering the database transaction.
+3. Within one InnoDB transaction (with bounded deadlock retry up to 3 attempts):
+   - Lock customer wallet (`SELECT ... FROM wallets WHERE user_id = ? FOR UPDATE`).
+   - Check `checkout_requests` for `(user_id, idempotency_key)`: replay committed `201` response if intent matches (or cart already cleared), or reject `409 IDEMPOTENCY_CONFLICT` if reused with a different cart.
+   - Validate `cart_revision` (`409 STALE_CART`) and non-empty cart (`422 EMPTY_CART`).
+   - Lock cart product rows in **strictly ascending `id` order** (`ORDER BY id ASC FOR UPDATE`) to eliminate cross-customer deadlocks.
+   - Verify active products, sufficient stock (`409 OUT_OF_STOCK`), authoritative DB prices, and sufficient balance (`409 INSUFFICIENT_FUNDS`).
+   - Perform conditional `UPDATE products SET stock = stock - ? WHERE id = ? AND stock >= ? AND is_active = 1`.
+   - Perform conditional `UPDATE wallets SET balance_kobo = balance_kobo - ? WHERE id = ? AND balance_kobo >= ?`.
+   - Insert `orders`, `order_items`, `wallet_transactions` (UNIQUE `order_id`), `checkout_requests` (UNIQUE `(user_id, idempotency_key)`), and `audit_logs`.
+   - Commit transaction; rollback everything on any error.
+4. After commit, clear the session cart only if `cart_revision` is unchanged.
+
+---
+
 ## Administrator
-| Method | Path | Access | Request / response |
+
+All `/admin/*` endpoints require an authenticated user whose database `role` is `'admin'` (`401` if unauthenticated, `403` if customer).
+
+| Method | Path | Access | Request / Response |
 |---|---|---|---|
-| GET | /admin/dashboard | Admin | product count, order count, sales_kobo, low-stock count |
-| GET | /admin/products | Admin | paginated inventory including inactive |
-| POST | /admin/products | Admin + CSRF | name,description,category,price_kobo,stock,image (optional local asset reference); 201 |
-| PATCH | /admin/products/{id} | Admin + CSRF | editable metadata, price_kobo, active |
-| POST | /admin/products/{id}/stock | Admin + CSRF | signed integer delta; atomic adjustment, nonnegative result |
-| DELETE | /admin/products/{id} | Admin + CSRF | deactivate rather than delete historical data |
-| GET | /admin/orders | Admin | paginated orders and customer details |
-| GET | /admin/orders/{id} | Admin | order details |
-## HTTP and security
-200 success, 201 creation, 204 no content, 400 malformed, 401 unauthenticated, 403 role/CSRF violation, 404 missing/not owned, 409 stock/balance/idempotency conflict, 422 validation, 429 login rate limit, 500 generic error. PHP password_hash/password_verify, parameterized PDO queries, strict session mode, HttpOnly/SameSite=Lax cookies, Secure under HTTPS, random CSRF token on every write, validation/escaping, role checks on every admin route, no sensitive error output. Use same-origin requests and no permissive CORS. Host on trusted private LAN and explain HTTP limitations. Never expose MySQL port to classmates.
-## Frontend integration
-Replace browser mock state with fetch requests using credentials: same-origin; load CSRF via session endpoint. Render server responses, handle stock/balance conflicts with cart refresh, preserve an idempotency key through retries, and never trust browser role or price. Local product art can be replaced with local images. API route paths are proposed and may be adjusted consistently when implementing the PHP router.
+| `GET` | `/admin/dashboard` | Admin | `{ customer_count, product_count, active_product_count, order_count, sales_kobo, total_wallet_balance_kobo, low_stock_threshold, low_stock_count, low_stock_products, top_products }` |
+| `GET` | `/admin/products` | Admin | Query: `q`, `category`, `status` (`all`/`active`/`inactive`), `page`, `limit`. |
+| `POST` | `/admin/products` | Admin + CSRF | Body: `{ name, description, category, price_kobo, stock, icon? }`; `201`. |
+| `PATCH` | `/admin/products/{id}` | Admin + CSRF | Body: partial `{ name, description, category, price_kobo, icon, is_active }`; `200`. |
+| `POST` | `/admin/products/{id}/stock` | Admin + CSRF | Body: `{ delta }` (signed non-zero integer); atomic row-locked adjustment rejecting negative results (`409 INVALID_STOCK_ADJUSTMENT`). |
+| `POST` | `/admin/products/{id}/image` | Admin + CSRF | `multipart/form-data` with `image` file (JPEG/PNG/WEBP verified via `finfo`, max 2 MB); stored locally in `public/uploads/products/`. |
+| `DELETE` | `/admin/products/{id}` | Admin + CSRF | Soft-deactivates product (`is_active = 0`) to preserve order history. |
+| `GET` | `/admin/orders` | Admin | Query: `q`, `page`, `limit`; paginated store orders with customer info. |
+| `GET` | `/admin/orders/{id}` | Admin | Full order receipt details. |
+| `GET` | `/admin/customers` | Admin | Query: `q`, `page`, `limit`; customers with account number, wallet balance, order count, and total spent. |
+| `POST` | `/admin/customers/{id}/wallet/credit` | Admin + CSRF | Body: `{ amount_kobo, reason? }`; `201` admin-controlled wallet credit + ledger & audit entry. |
+| `GET` | `/admin/transactions` | Admin | Query: `type` (`credit`/`debit`), `page`, `limit`; platform-wide wallet transaction monitor. |
+| `GET` | `/admin/audit-logs` | Admin | Query: `action`, `page`, `limit`; chronological administrative and system activity log. |
+
+---
+
+## HTTP Status Codes
+
+| Code | Meaning |
+|---|---|
+| `200` | Success |
+| `201` | Resource created (registration, order checkout, top-up, product creation) |
+| `204` | No content (logout) |
+| `400` | Malformed JSON or invalid resource ID |
+| `401` | Unauthenticated or invalid login credentials |
+| `403` | CSRF violation or insufficient role privileges |
+| `404` | Resource not found or not owned by caller |
+| `405` | HTTP method not allowed |
+| `409` | Domain conflict (`OUT_OF_STOCK`, `INSUFFICIENT_FUNDS`, `IDEMPOTENCY_CONFLICT`, `STALE_CART`, `EMAIL_TAKEN`, `INVALID_STOCK_ADJUSTMENT`) |
+| `422` | Input validation or client price-tampering error |
+| `429` | Login rate limit exceeded |
+| `500` | Generic internal/database error (details hidden when `APP_DEBUG=false`) |

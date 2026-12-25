@@ -1,0 +1,17 @@
+# Local environment configuration (never commit secrets or host-specific creds)
+.env
+
+# Runtime logs and temporary files
+*.log
+/tmp/
+
+# Uploaded product images (keep directory and .htaccess tracked)
+public/uploads/products/*
+!public/uploads/products/.gitkeep
+!public/uploads/products/.htaccess
+
+# OS / editor noise
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/
